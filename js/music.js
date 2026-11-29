@@ -9,6 +9,10 @@ const SWING = 0.3; // shuffle: off-sixteenths land late, which gives the trot
 
 const hz = (n) => 440 * Math.pow(2, (n - 69) / 12);
 
+// Seconds from walking into the YOLO Bar to its result landing on screen.
+// Matches YOLO_REVEAL in core.js (not imported, so this file stays standalone).
+const YOLO_AT = 1.1;
+
 // Two sections of 8 bars, chords change every 2 bars. MIDI numbers.
 const SECTION_A = [
   { bass: 33, chord: [57, 61, 64, 67] }, // A7
@@ -111,6 +115,13 @@ export class Music {
       comp.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') this.ctx.resume();
+    // Some browsers load speech voices lazily; asking once now means the
+    // YOLO Bar's shout has a voice ready by the time it is needed.
+    try {
+      if (window.speechSynthesis) window.speechSynthesis.getVoices();
+    } catch (e) {
+      // no speech: the shout falls back to a synthesised one
+    }
     this.playing = true;
     if (this.custom) {
       this.custom.muted = this.muted;
@@ -224,9 +235,237 @@ export class Music {
     o.stop(t + 0.18);
   }
 
+  // The YOLO Bar: someone yells "YOLO!", a short burst of party music plays
+  // (air horns, four-on-the-floor, a riser), and when the result lands at
+  // YOLO_AT seconds a win gets a crash and a bright fanfare, a loss a record
+  // scratch and a deflating slide. Original, synthesised here; the band (or
+  // the streamed track) steps aside while it plays.
+  yolo(won) {
+    if (!this.ctx || this.muted) return;
+    const t0 = this.ctx.currentTime + 0.03;
+    const reveal = t0 + YOLO_AT;
+    const end = t0 + (won ? 2.7 : 2.2);
+    this.stingUntil = end;
+    if (this.custom) {
+      this.custom.volume = 0.08;
+      clearTimeout(this.stingTimer);
+      this.stingTimer = setTimeout(() => {
+        if (this.custom) this.custom.volume = this.ducked ? 0.12 : 0.5;
+      }, (end - this.ctx.currentTime + 0.2) * 1000);
+    }
+    this.shout(t0);
+    // Air horn: two short blasts and a long one.
+    this.horn(t0 + 0.08, 0.12);
+    this.horn(t0 + 0.26, 0.12);
+    this.horn(t0 + 0.44, 0.5);
+    // Party drums at 128 BPM up to the reveal, then on for a win.
+    const beat = 60 / 128;
+    const drumsTo = won ? end - 0.2 : reveal;
+    for (let t = t0; t < drumsTo; t += beat) {
+      this.kick(t);
+      this.hat(t + beat / 2, 0.05, 1.4);
+      if (t > reveal - 0.01) this.snare(t + beat / 2, 0.6);
+    }
+    // Riser into the reveal.
+    this.sweep(t0 + 0.35, reveal - (t0 + 0.35));
+    if (won) {
+      this.noise(reveal, 1.2, 'highpass', 5000, 0.5); // crash
+      [69, 73, 76, 81, 85, 88].forEach((n, i) => this.lead(hz(n), reveal + i * 0.07, 0.22));
+      this.stab([69, 73, 76, 81], reveal + 0.5, 0.25);
+      this.stab([71, 74, 78, 83], reveal + 0.8, 0.2);
+      this.stab([69, 73, 76, 81], reveal + 1.05, 0.5);
+      [2637, 3136, 3520].forEach((f, i) => this.coin(reveal + 0.15 + i * 0.11, f));
+    } else {
+      this.scratch(reveal);
+      this.deflate(reveal + 0.2, 0.9);
+    }
+  }
+
+  // "YOLO!" in a generic synthetic voice: the browser's speech voice when it
+  // has one, else a rough two-syllable formant shout.
+  shout(t) {
+    const sp = typeof window !== 'undefined' ? window.speechSynthesis : null;
+    const voices = sp && sp.getVoices ? sp.getVoices() : [];
+    if (sp && voices.length && typeof SpeechSynthesisUtterance !== 'undefined') {
+      try {
+        const u = new SpeechSynthesisUtterance('YOLO!');
+        u.voice = voices.find((v) => /^en/i.test(v.lang)) || voices[0];
+        u.rate = 1.15;
+        u.pitch = 1.4;
+        u.volume = 1;
+        sp.cancel();
+        sp.speak(u);
+        return;
+      } catch (e) {
+        // fall through to the synthesised shout
+      }
+    }
+    this.formantShout(t);
+  }
+
+  formantShout(t) {
+    const c = this.ctx;
+    const src = c.createOscillator();
+    src.type = 'sawtooth';
+    // "yo" rises, "lo" falls: a yell, not a word read out.
+    src.frequency.setValueAtTime(260, t);
+    src.frequency.linearRampToValueAtTime(380, t + 0.22);
+    src.frequency.linearRampToValueAtTime(360, t + 0.3);
+    src.frequency.linearRampToValueAtTime(330, t + 0.36);
+    src.frequency.linearRampToValueAtTime(230, t + 0.7);
+    const out = c.createGain();
+    out.gain.setValueAtTime(0, t);
+    out.gain.linearRampToValueAtTime(0.9, t + 0.04);
+    out.gain.setValueAtTime(0.9, t + 0.27);
+    out.gain.linearRampToValueAtTime(0.35, t + 0.33); // the "l"
+    out.gain.linearRampToValueAtTime(0.9, t + 0.4);
+    out.gain.setValueAtTime(0.9, t + 0.62);
+    out.gain.linearRampToValueAtTime(0, t + 0.75);
+    // Formants: y (i) to o, then l to o.
+    const F = [
+      [[300, 0], [520, 0.12], [520, 0.3], [380, 0.34], [500, 0.42]],
+      [[2200, 0], [900, 0.14], [900, 0.3], [1100, 0.34], [850, 0.44]],
+      [[2900, 0], [2400, 0.14], [2400, 0.3], [2500, 0.34], [2400, 0.44]],
+    ];
+    const amps = [1, 0.6, 0.25];
+    F.forEach((pts, i) => {
+      const f = c.createBiquadFilter();
+      f.type = 'bandpass';
+      f.Q.value = 9;
+      pts.forEach(([v, at], k) => (k ? f.frequency.linearRampToValueAtTime(v, t + at) : f.frequency.setValueAtTime(v, t + at)));
+      const g = c.createGain();
+      g.gain.value = amps[i] * 3;
+      src.connect(f);
+      f.connect(g);
+      g.connect(out);
+    });
+    out.connect(this.master);
+    src.start(t);
+    src.stop(t + 0.8);
+  }
+
+  // A synthetic air horn: detuned saws a fifth apart, a quick pitch scoop.
+  horn(t, dur) {
+    const c = this.ctx;
+    const f = c.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 2600;
+    const g = c.createGain();
+    this.env(g, t, 0.01, 0.04, 0.28, 0.22, dur, 0.06);
+    [415, 418, 622].forEach((fr) => {
+      const o = c.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(fr * 0.94, t);
+      o.frequency.exponentialRampToValueAtTime(fr, t + 0.05);
+      o.connect(f);
+      o.start(t);
+      o.stop(t + dur + 0.1);
+    });
+    f.connect(g);
+    g.connect(this.master);
+  }
+
+  noiseSource(dur) {
+    const c = this.ctx;
+    const n = Math.max(1, Math.floor(c.sampleRate * dur));
+    const buf = c.createBuffer(1, n, c.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    return src;
+  }
+
+  // Filtered noise rising into the reveal.
+  sweep(t, dur) {
+    const c = this.ctx;
+    const src = this.noiseSource(dur);
+    const f = c.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 3;
+    f.frequency.setValueAtTime(400, t);
+    f.frequency.exponentialRampToValueAtTime(6000, t + dur);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.02, t);
+    g.gain.exponentialRampToValueAtTime(0.35, t + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.master);
+    src.start(t);
+    src.stop(t + dur);
+  }
+
+  coin(t, freq) {
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'square';
+    o.frequency.setValueAtTime(freq * 0.75, t);
+    o.frequency.setValueAtTime(freq, t + 0.05);
+    g.gain.setValueAtTime(0.08, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    o.connect(g);
+    g.connect(this.master);
+    o.start(t);
+    o.stop(t + 0.3);
+  }
+
+  // Needle dragged across the record.
+  scratch(t) {
+    const c = this.ctx;
+    const src = this.noiseSource(0.25);
+    const f = c.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 6;
+    f.frequency.setValueAtTime(3000, t);
+    f.frequency.exponentialRampToValueAtTime(500, t + 0.1);
+    f.frequency.exponentialRampToValueAtTime(2200, t + 0.22);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.9, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.master);
+    src.start(t);
+    src.stop(t + 0.25);
+  }
+
+  // A long wobbling slide downward: the money is gone.
+  deflate(t, dur) {
+    const c = this.ctx;
+    const o = c.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(330, t);
+    o.frequency.exponentialRampToValueAtTime(82, t + dur);
+    const v = c.createOscillator();
+    const vg = c.createGain();
+    v.frequency.value = 7;
+    vg.gain.value = 40;
+    v.connect(vg);
+    vg.connect(o.detune);
+    const f = c.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.setValueAtTime(1800, t);
+    f.frequency.exponentialRampToValueAtTime(300, t + dur);
+    const g = c.createGain();
+    this.env(g, t, 0.02, 0.1, 0.32, 0.26, dur - 0.15, 0.15);
+    o.connect(f);
+    f.connect(g);
+    g.connect(this.master);
+    o.start(t);
+    v.start(t);
+    o.stop(t + dur + 0.1);
+    v.stop(t + dur + 0.1);
+  }
+
   schedule() {
     const ahead = this.ctx.currentTime + 0.2;
     while (this.nextTime < ahead) {
+      // The band rests while the YOLO Bar's sting plays.
+      if (this.nextTime < (this.stingUntil || 0)) {
+        this.step = (this.step + 1) % 256;
+        this.nextTime += STEP;
+        continue;
+      }
       this.playStep(this.step, this.nextTime + (this.step % 2 ? STEP * SWING : 0));
       this.step = (this.step + 1) % 256;
       this.nextTime += STEP;

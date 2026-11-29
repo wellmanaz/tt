@@ -383,6 +383,7 @@ export function newGame(seatDefs, rng = Math.random, opts = {}) {
     summary: null,
     banner: null,
     toasts: [],
+    yolo: null, // the YOLO Bar's result while it is on screen
     flash: null,
     runaways: [],
     coin: null,
@@ -614,6 +615,13 @@ function startTurn(s, seat) {
   maybePlayerEvent(s, p);
 }
 export const READY_SECONDS = 4;
+// How long the YOLO Bar's result stays up before the turn ends. A human can
+// press A or B to move on once the result has landed (YOLO_REVEAL plus a
+// moment, so a mashed A from walking in does not skip it).
+export const YOLO_SECONDS = 5.5;
+export const YOLO_AI_SECONDS = 3.8;
+export const YOLO_REVEAL = 1.1;
+export const YOLO_SKIP_AFTER = 1.8;
 
 function bolt(s, tu, reason) {
   const ang = s.rng() * Math.PI * 2;
@@ -724,20 +732,24 @@ function enterBuilding(s, tu, b) {
     const ch = characterOf(p);
     const base = (50 + (s.round - 1) * 18) * ch.swing;
     const win = Math.max(10, Math.round((base * tu.t) / tu.length));
+    let won = true;
+    let amount = win;
     if (ch.swing > 1 && s.rng() < 0.5) {
       // Degens can lose at the bar.
-      const loss = Math.min(p.money, win);
-      p.money -= loss;
-      p.dbg.pub -= loss;
-      toast(s, `${p.name} YOLO'd the rest of the turn and LOST $${loss}`, 3);
+      won = false;
+      amount = Math.min(p.money, win);
+      p.money -= amount;
+      p.dbg.pub -= amount;
     } else {
       p.money += win;
       p.dbg.pub += win;
       s.stats.pubMoney += win;
-      toast(s, `${p.name} YOLO'd the rest of the turn and won $${win}`, 3);
     }
     s.stats.pub++;
     tu.t = 0;
+    // The result goes up in a big starburst and the turn waits for it (see
+    // updateWalk), instead of a small toast that flashed past.
+    s.yolo = { seat: tu.seat, name: p.name, won, amount, age: 0, t: p.kind === 'ai' ? YOLO_AI_SECONDS : YOLO_SECONDS };
   }
 }
 
@@ -773,6 +785,18 @@ function updateWalk(s, inputs, dt) {
   const inp = inputs[tu.seat];
   if (tu.ready > 0) {
     tu.ready -= dt;
+    return;
+  }
+  if (s.yolo) {
+    // The bar's result is on screen; the turn ends when it clears.
+    const y = s.yolo;
+    y.age += dt;
+    y.t -= dt;
+    const skip = player.kind !== 'ai' && y.age >= YOLO_SKIP_AFTER && (inp.a || inp.b);
+    if (y.t <= 0 || skip) {
+      s.yolo = null;
+      endTurn(s);
+    }
     return;
   }
   if (player.kind === 'ai') dt *= AI_SPEED;
@@ -902,6 +926,10 @@ function updateWalk(s, inputs, dt) {
   tu.by += (tu.y + 6 - tu.by) * follow;
 
   updateCoin(s, dt);
+
+  // Walked into the YOLO Bar: its result holds the turn (see above), and
+  // that is not running out of time.
+  if (s.yolo) return;
 
   // Standing still burns the clock twice as fast.
   tu.t -= moving ? dt : dt * 2;

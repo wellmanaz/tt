@@ -139,6 +139,57 @@ function botsComeBack() {
   check('a shop changes the tool on a bot you brought in', tu2.hasBot && tu2.outfit === 2, `outfit ${tu2.outfit}`);
 }
 
+// The YOLO Bar's result stays on screen: the turn waits for it, a mashed A
+// straight away does not skip it, and it is not counted as running out of
+// time. Hedgies wait for the timer.
+function barHoldsResult() {
+  const pub = C.TOWN.buildings.find((b) => b.id === 'pub');
+  const walkIn = (s) => {
+    const tu = s.turn;
+    tu.scene = 'town';
+    tu.hasBot = false;
+    tu.x = pub.x + pub.w / 2;
+    tu.y = pub.y + C.TOWN.depth + 8;
+    tu.inBuilding = null;
+    tu.t = 30;
+  };
+  const idle = (s) => C.update(s, s.players.map(() => ({ ...ZERO })), dt);
+
+  const s = onTheMap(7, 0);
+  s.players[0].kind = 'human';
+  walkIn(s);
+  const money = s.players[0].money;
+  const timeouts = s.stats.timeouts;
+  idle(s);
+  const y = s.yolo;
+  check('walking into the YOLO Bar puts its result up', !!y && y.seat === 0 && y.amount > 0, JSON.stringify(y));
+  if (!y) return;
+  check('the result matches the money', s.players[0].money === money + (y.won ? y.amount : -y.amount), `money ${money} → ${s.players[0].money}, ${JSON.stringify(y)}`);
+  check('the turn waits for it', s.phase === 'walk' && s.turn.seat === 0);
+  check('the bar is not a timeout', s.stats.timeouts === timeouts, `${timeouts} → ${s.stats.timeouts}`);
+  const press = () => {
+    const inputs = s.players.map(() => ({ ...ZERO }));
+    inputs[0] = { ...ZERO, a: true };
+    C.update(s, inputs, dt);
+  };
+  press();
+  check('an early A does not skip it', s.yolo === y && s.turn.seat === 0);
+  while (s.yolo && s.yolo.age < C.YOLO_SKIP_AFTER) idle(s);
+  check('it is still up when A starts to work', s.yolo === y, `age ${y.age}`);
+  press();
+  check('A then moves the turn on', !s.yolo && !(s.phase === 'walk' && s.turn.seat === 0), `phase ${s.phase}`);
+
+  const s2 = onTheMap(7, 0);
+  walkIn(s2);
+  idle(s2);
+  let held = 0;
+  while (s2.yolo && held < 20) {
+    C.update(s2, s2.players.map(() => ({ ...ZERO, a: true, b: true })), dt);
+    held += dt;
+  }
+  check('a Hedgie waits for the timer', Math.abs(held - C.YOLO_AI_SECONDS) < 0.05, `held ${held.toFixed(2)}s`);
+}
+
 // The Exchange buys a fixed number of units in an auction and then stops: its
 // buy line is the bottom of the floor while it is buying, and goes when full.
 function exchangeStopsBuying() {
@@ -249,6 +300,7 @@ function pricesFollowStock() {
 
 landStaysOwned(40);
 botsComeBack();
+barHoldsResult();
 exchangeStopsBuying();
 exchangeStaysBounded(10);
 pricesFollowStock();

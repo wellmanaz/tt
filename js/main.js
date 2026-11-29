@@ -2340,12 +2340,159 @@ function drawGame(now) {
   drawPanels();
   drawToasts();
 
+  if (game.phase === 'walk' && game.yolo) drawYolo(game.yolo, now);
   if (game.phase === 'walk' && game.turn.ready > 0) drawReady(game.turn, now);
   if (game.banner) {
     ctx.fillStyle = 'rgba(8,10,16,0.82)';
     ctx.fillRect(0, 440, W, 170);
     text(game.banner.text, W / 2, 525, 64, '#ffffff', 'center', 800);
   }
+}
+
+// ---------- the YOLO Bar's result ----------
+
+// Overshoot then settle, for things that pop in.
+function easeOutBack(x) {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const c1 = 1.70158;
+  return 1 + (c1 + 1) * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+
+function outlinedText(str, x, y, size, fill, stroke, lw) {
+  ctx.font = `900 ${size}px system-ui, "Segoe UI", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = lw;
+  ctx.strokeStyle = stroke;
+  ctx.strokeText(str, x, y);
+  ctx.fillStyle = fill;
+  ctx.fillText(str, x, y);
+}
+
+function starPath(cx, cy, points, outer, inner, spin) {
+  ctx.beginPath();
+  for (let i = 0; i < points * 2; i++) {
+    const r = i % 2 ? inner : outer;
+    const a = spin + (i * Math.PI) / points;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    if (i) ctx.lineTo(px, py);
+    else ctx.moveTo(px, py);
+  }
+  ctx.closePath();
+}
+
+// A big starburst in the middle of the screen, sized to read from the
+// couch: "YOLO!" pops in, and at YOLO_REVEAL the amount won or lost lands
+// in it. It stays until the turn moves on (core.js holds the turn).
+let yoloSeen = null;
+function drawYolo(y, now) {
+  if (y !== yoloSeen) {
+    yoloSeen = y;
+    music.yolo(y.won);
+  }
+  const age = y.age;
+  const revealed = age >= C.YOLO_REVEAL;
+  const alpha = Math.min(1, age / 0.2, Math.max(0, y.t) / 0.3);
+  const cx = W / 2;
+  const cy = 500;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(8,10,16,0.66)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Light rays turning slowly behind the star.
+  const rayCol = !revealed ? '255,138,216' : y.won ? '255,216,77' : '255,90,90';
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(now / 2600);
+  for (let i = 0; i < 16; i++) {
+    ctx.fillStyle = `rgba(${rayCol},${i % 2 ? 0.08 : 0.16})`;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, 1100, (i * Math.PI) / 8, ((i + 1) * Math.PI) / 8);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // The star pops in, then pops again when the result lands.
+  const pop1 = easeOutBack(age / 0.35);
+  const pop2 = revealed ? 1 + 0.18 * Math.max(0, 1 - (age - C.YOLO_REVEAL) / 0.3) : 1;
+  const scale = pop1 * pop2;
+  const wobble = Math.sin(now / 120) * 0.02;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale + wobble, scale - wobble);
+  const grad = ctx.createRadialGradient(0, -60, 40, 0, 0, 380);
+  if (!revealed) {
+    grad.addColorStop(0, '#fff2a8');
+    grad.addColorStop(0.55, '#ff8ad8');
+    grad.addColorStop(1, '#b03cc8');
+  } else if (y.won) {
+    grad.addColorStop(0, '#fffbe0');
+    grad.addColorStop(0.5, '#ffd84d');
+    grad.addColorStop(1, '#ff9d1a');
+  } else {
+    grad.addColorStop(0, '#ff9a9a');
+    grad.addColorStop(0.5, '#e8283c');
+    grad.addColorStop(1, '#7a0c24');
+  }
+  starPath(0, 0, 16, 400, 315, now / 1800);
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.lineWidth = 14;
+  ctx.strokeStyle = '#1a0f24';
+  ctx.stroke();
+  starPath(0, 0, 16, 372, 292, now / 1800);
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+  ctx.stroke();
+
+  if (!revealed) {
+    outlinedText('YOLO!', 0, -10, 200, '#ffffff', '#1a0f24', 18);
+    const dots = '.'.repeat(1 + (Math.floor(age * 6) % 3));
+    outlinedText(`all in${dots}`, 0, 130, 54, '#fff2a8', '#1a0f24', 10);
+  } else if (y.won) {
+    outlinedText('YOLO!', 0, -175, 84, '#ffffff', '#1a0f24', 12);
+    outlinedText('WON', 0, -78, 76, '#0c5d2a', '#ffffff', 12);
+    outlinedText(money(y.amount), 0, 60, 190, '#0c5d2a', '#ffffff', 18);
+  } else {
+    outlinedText('YOLO!', 0, -175, 84, '#ffffff', '#1a0f24', 12);
+    outlinedText('LOST', 0, -78, 76, '#ffffff', '#1a0f24', 12);
+    outlinedText(`-${money(y.amount)}`, 0, 60, 190, '#ffffff', '#1a0f24', 18);
+  }
+  ctx.restore();
+
+  // Confetti for a win.
+  if (revealed && y.won) {
+    const since = age - C.YOLO_REVEAL;
+    const cols = ['#ffd84d', '#ff6b6b', '#4d9dff', '#6be3a2', '#ff8ad8', '#ffffff'];
+    for (let i = 0; i < 80; i++) {
+      const r1 = ((i * 9301 + 49297) % 233280) / 233280;
+      const r2 = ((i * 4253 + 7919) % 1000) / 1000;
+      const px = (r1 * W + Math.sin(since * 2 + i) * 40) % W;
+      const py = -40 + (since * (260 + r2 * 340) + r2 * 300) % (H + 80);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(since * (3 + r2 * 5) + i);
+      ctx.fillStyle = cols[i % cols.length];
+      ctx.fillRect(-9, -5, 18, 10);
+      ctx.restore();
+    }
+  }
+
+  // Who it was, under the star, in their colour.
+  const who = !revealed ? `${y.name} is at the YOLO Bar` : y.won ? `${y.name} hit it big at the YOLO Bar` : `${y.name} got rekt at the YOLO Bar`;
+  ctx.fillStyle = 'rgba(8,10,16,0.85)';
+  rr(W / 2 - 560, 940, 1120, 84, 42);
+  ctx.fill();
+  text(who, W / 2, 983, 44, PCOL[y.seat], 'center', 800);
+  const p = game.players[y.seat];
+  if (p && p.kind !== 'ai' && age >= C.YOLO_SKIP_AFTER) text('A to carry on', W / 2, 1050, 26, '#c8d2e3', 'center', 600);
+  ctx.restore();
 }
 
 // On the map, empty-handed, on one of your own plots that has a bot.
