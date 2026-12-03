@@ -32,6 +32,13 @@ const ctx = canvas.getContext('2d');
 // ---------- input ----------
 
 const ZERO = { x: 0, y: 0, a: false, b: false, alt: false, start: false };
+
+// Which directions to show: controller buttons ('pad') or keyboard keys
+// ('kbd'). An Xbox shows buttons and keeps them, since its controller can
+// send key events too. A PC starts with keys and follows whichever was used last.
+const ON_XBOX = /xbox/i.test(navigator.userAgent || '');
+let device = ON_XBOX ? 'pad' : 'kbd';
+window.addEventListener('gamepadconnected', () => (device = 'pad'));
 const padPrev = [];
 const padPrevX = [];
 const padPrevY = [];
@@ -68,7 +75,11 @@ function pollPads() {
     const up = (y < -0.5 && py >= -0.5) || edge(12);
     const dn = (y > 0.5 && py <= 0.5) || edge(13);
     padIn.push({ x, y, a: edge(0), b: edge(1), alt: edge(2), start: edge(9), music: edge(3), lb: edge(4), rb: edge(5), left, right, up, dn });
-    if (down.some((d, k) => d && !prev[k])) music.start();
+    if (down.some((d, k) => d && !prev[k])) {
+      music.start();
+      device = 'pad';
+    }
+    if (left || right || up || dn) device = 'pad';
     padPrev[i] = down;
     padPrevX[i] = x;
     padPrevY[i] = y;
@@ -78,6 +89,7 @@ function pollPads() {
 const keysDown = new Set();
 const keysHit = new Set();
 window.addEventListener('keydown', (e) => {
+  if (!ON_XBOX && !/^Gamepad/.test(e.key || '')) device = 'kbd';
   if (!e.repeat) keysHit.add(e.code);
   keysDown.add(e.code);
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
@@ -104,6 +116,28 @@ function keyboardInput() {
     dn: keysHit.has('ArrowDown') || keysHit.has('KeyS'),
   };
 }
+
+// A button's name for who is playing: 'pad', 'kbd', or 'both' (some of each).
+const KEY_FOR = { A: 'Space', B: 'Esc', Y: 'M', LB: 'P', RB: 'O', Menu: 'Enter' };
+function btn(name, who = device) {
+  const key = KEY_FOR[name] || name;
+  if (who === 'kbd') return key;
+  if (who === 'both' && key !== name) return `${name} or ${key}`;
+  return name;
+}
+// Who is at these seats: controllers, the keyboard, or both. Nobody: the device.
+function whoOf(list) {
+  const src = list.filter(Boolean).map((s) => s.src);
+  if (!src.length) return device;
+  if (src.every((s) => s === 'kbd')) return 'kbd';
+  if (src.every((s) => s === 'pad')) return 'pad';
+  return 'both';
+}
+const players = () => whoOf(seats);
+const seatWho = (i) => (seats[i] ? seats[i].src : device);
+// Up and down on the stick, or the arrow keys.
+const stickUp = (who) => (who === 'kbd' ? '↑' : who === 'both' ? 'stick or ↑' : 'stick UP');
+const stickDown = (who) => (who === 'kbd' ? '↓' : who === 'both' ? 'stick or ↓' : 'stick DOWN');
 
 // ---------- lobby and game setup ----------
 
@@ -1762,7 +1796,9 @@ function drawAuction() {
       text((role === 'buy' ? 'BUYING' : 'SELLING') + (a.locked[i] ? ' ✓' : ''), x, y + 90, 26, role === 'buy' ? '#6be3a2' : '#ff8ad8', 'center', 800);
       text(`has ${p.goods[a.good]} · ${money(p.money)}`, x, y + 118, 20, '#9aa7bd', 'center', 500);
     });
-    text('Stick UP to sell (top) · stick DOWN to buy (bottom) · A when you are set', W / 2, 900, 28, '#9aa7bd', 'center', 500);
+    const w = players();
+    const up = stickUp(w);
+    text(`${up[0].toUpperCase()}${up.slice(1)} to sell (top) · ${stickDown(w)} to buy (bottom) · ${btn('A', w)} when you are set`, W / 2, 900, 28, '#9aa7bd', 'center', 500);
     return;
   }
 
@@ -1845,7 +1881,7 @@ function drawAuction() {
     // Sellers parked near the top get their tag below the line instead.
     const tagY = buyer || a.price[i] > ax.min + (ax.max - ax.min) * 0.88 ? y + 22 : y - 128;
     text(money(a.price[i]), x, tagY, 22, '#fff', 'center', 800);
-    const status = a.bounced[i] === 'backed off' ? 'backed off · B rejoins' : a.bounced[i] || (a.active[i] ? '' : 'stepped off');
+    const status = a.bounced[i] === 'backed off' ? `backed off · ${btn('B', seatWho(i))} rejoins` : a.bounced[i] || (a.active[i] ? '' : 'stepped off');
     text(status ? `${p.name} · ${status}` : p.name, x, tagY + 24, 16, '#c8d2e3', 'center', 500);
     const n = buyer ? a.bought[i] : a.sold[i];
     if (n) text(buyer ? `+${n}` : `−${n}`, x + 84, buyer ? y + 30 : y - 40, 24, buyer ? '#6be3a2' : '#ff8ad8', 'center', 800);
@@ -1857,7 +1893,7 @@ function drawAuction() {
   else if (a.trades) label = `${a.trades} traded, average ${money(a.sum / a.trades)}`;
   else label = 'No trades';
   text(label, W / 2, 910, 30, '#fff', 'center', 800);
-  if (a.stage === 'trade') text('Buyers push UP, sellers push DOWN · when a buyer meets a seller, one unit trades per tick · the Exchange sells at the top and buys at the bottom, so you can meet another player first · sold out sends you to the top, broke to the bottom · if nobody moves for 3s the floor closes · B steps off, B again steps back in', W / 2, 943, 20, '#9aa7bd', 'center', 500);
+  if (a.stage === 'trade') text(`Buyers push UP, sellers push DOWN · when a buyer meets a seller, one unit trades per tick · the Exchange sells at the top and buys at the bottom, so you can meet another player first · sold out sends you to the top, broke to the bottom · if nobody moves for 3s the floor closes · ${btn('B', players())} steps off, ${btn('B', players())} again steps back in`, W / 2, 943, 20, '#9aa7bd', 'center', 500);
 }
 
 // ---------- report, summary, result ----------
@@ -1878,7 +1914,7 @@ function drawReport() {
     text(n, W / 2, y, 26, '#ffd84d', 'center', 600);
     y += 42;
   });
-  text(`A to continue (${Math.ceil(r.t)})`, W / 2, 920, 22, '#9aa7bd', 'center', 500);
+  text(`${btn('A', players())} to continue (${Math.ceil(r.t)})`, W / 2, 920, 22, '#9aa7bd', 'center', 500);
 }
 
 // One good's chart: each player's bar falls for what was used and spoiled,
@@ -2236,7 +2272,7 @@ function drawSummary() {
     500
   );
   text('Poorest player goes first next round', W / 2, 735, 22, '#9aa7bd', 'center', 500);
-  text(`A to continue (${Math.ceil(sm.t)})`, W / 2, 920, 22, '#9aa7bd', 'center', 500);
+  text(`${btn('A', players())} to continue (${Math.ceil(sm.t)})`, W / 2, 920, 22, '#9aa7bd', 'center', 500);
 }
 
 function drawResult() {
@@ -2254,7 +2290,7 @@ function drawResult() {
     text(money(row.worth), 1360, y, 40, '#f1f4f8', 'right', 800);
     if (k === r.rows.length - 1) text('Bagholder', 1400, y, 24, '#ff8ad8', 'left', 600);
   });
-  text('Press A to go back to the start screen', W / 2, 820, 30, '#c8d2e3', 'center', 500);
+  text(`Press ${btn('A', players())} to go back to the start screen`, W / 2, 820, 30, '#c8d2e3', 'center', 500);
 }
 
 // ---------- game screen ----------
@@ -2284,7 +2320,7 @@ function drawGame(now) {
     return;
   }
   if (game.phase === 'land') {
-    drawTopBar('Land auction — stick UP to raise your bid');
+    drawTopBar(`Land auction — ${stickUp(players())} to raise your bid`);
     drawMap(now);
     drawLand(now);
     drawPanels();
@@ -2298,7 +2334,7 @@ function drawGame(now) {
   }
 
   if (game.phase === 'claim') {
-    drawTopBar('Land grab — press A when the scanner is on the plot you want');
+    drawTopBar(`Land grab — press ${btn('A', players())} when the scanner is on the plot you want`);
     drawMap(now);
     if (!game.banner && game.claim.pos < game.claim.order.length) {
       const t = game.tiles[game.claim.order[game.claim.pos]];
@@ -2312,15 +2348,18 @@ function drawGame(now) {
     const tu = game.turn;
     const p = game.players[tu.seat];
     let hint;
+    const w = seatWho(tu.seat);
+    const A = btn('A', w);
+    const endTurn = `${btn('B', w)} ends turn`;
     if (p.kind === 'ai') hint = 'working';
-    else if (tu.scene === 'town' && tu.hasBot && tu.used) hint = `Bot Lot buys this bot for ${money(C.lotPays(game, tu))} · a shop changes its tool · or take it back out through an exit · B ends turn`;
-    else if (tu.scene === 'town') hint = tu.hasBot ? 'Walk into a shop to fit a tool, then leave town through an exit · B ends turn' : 'Walk into a building · B ends turn';
-    else if (tu.hasBot) hint = tu.outfit >= 0 ? "A on your plot's pad installs the bot — miss and it bolts · B ends turn" : 'This bot needs a tool: go back to town';
-    else if (tu.assay === 'need-sample') hint = 'Stand on a plot and press A to take a sample';
+    else if (tu.scene === 'town' && tu.hasBot && tu.used) hint = `Bot Lot buys this bot for ${money(C.lotPays(game, tu))} · a shop changes its tool · or take it back out through an exit · ${endTurn}`;
+    else if (tu.scene === 'town') hint = tu.hasBot ? `Walk into a shop to fit a tool, then leave town through an exit · ${endTurn}` : `Walk into a building · ${endTurn}`;
+    else if (tu.hasBot) hint = tu.outfit >= 0 ? `${A} on your plot's pad installs the bot — miss and it bolts · ${endTurn}` : 'This bot needs a tool: go back to town';
+    else if (tu.assay === 'need-sample') hint = `Stand on a plot and press ${A} to take a sample`;
     else if (tu.assay === 'have-sample') hint = 'Take the sample back to the Assay Office';
-    else if (tu.listing) hint = 'A on a plot you own lists it for sale (A again withdraws) · B ends turn';
-    else if (standingOnOwnBot(tu)) hint = 'X picks this bot up, to sell it at the Bot Lot or change its tool · B ends turn';
-    else hint = 'Walk into The Exchange for a bot · walk over a Bitcoin to grab it · B ends turn';
+    else if (tu.listing) hint = `${A} on a plot you own lists it for sale (${A} again withdraws) · ${endTurn}`;
+    else if (standingOnOwnBot(tu)) hint = `X picks this bot up, to sell it at the Bot Lot or change its tool · ${endTurn}`;
+    else hint = `Walk into The Exchange for a bot · walk over a Bitcoin to grab it · ${endTurn}`;
     drawTopBar(tu.ready > 0 ? `${p.name} is up next` : `${p.name}: ${hint}`);
     drawTimer(tu);
     if (tu.scene === 'town') drawTown(now);
@@ -2491,7 +2530,7 @@ function drawYolo(y, now) {
   ctx.fill();
   text(who, W / 2, 983, 44, PCOL[y.seat], 'center', 800);
   const p = game.players[y.seat];
-  if (p && p.kind !== 'ai' && age >= C.YOLO_SKIP_AFTER) text('A to carry on', W / 2, 1050, 26, '#c8d2e3', 'center', 600);
+  if (p && p.kind !== 'ai' && age >= C.YOLO_SKIP_AFTER) text(`${btn('A', seatWho(y.seat))} to carry on`, W / 2, 1050, 26, '#c8d2e3', 'center', 600);
   ctx.restore();
 }
 
@@ -2546,6 +2585,8 @@ function drawLobby() {
   text('The apes made it to the moon. Now somebody has to run the place.', W / 2, 190, 30, '#c8d2e3', 'center', 500);
   const joined = lobby.filter(Boolean);
   const allReady = joined.every((s) => s.ready);
+  const lr = device === 'kbd' ? '← →' : '◀ ▶';
+  const ud = device === 'kbd' ? '↑ ↓' : '▲ ▼';
   for (let i = 0; i < SEATS; i++) {
     const x = 130 + i * 425;
     const y = 250;
@@ -2574,8 +2615,10 @@ function drawLobby() {
       drawCharacter(c.id, x + 192, y + 230, 1.9, PCOL[i], 1, performance.now());
       ctx.globalAlpha = 1;
       text(`${c.name.toUpperCase()} CPU`, x + 192, y + 282, 28, selected ? '#f1f4f8' : '#9aa7bd', 'center', 800);
-      text('Press A to take this seat', x + 192, y + 320, 22, '#f1f4f8', 'center');
-      text(selected ? '◀ ▶ change this CPU · ▲ ▼ pick another' : anyReady ? 'ready players: ▲ ▼ to select this CPU' : 'a ready player can change the CPU', x + 192, y + 352, 15, selected ? '#ffd84d' : '#7f8ba1', 'center', 500);
+      // The keyboard can hold one seat; once it has, the rest are for controllers.
+      const kbFree = !lobby.some((q) => q && q.src === 'kbd');
+      text(device === 'kbd' && kbFree ? 'Press Space to take this seat' : device === 'kbd' ? 'A on a controller takes this seat' : 'Press A to take this seat', x + 192, y + 320, 22, '#f1f4f8', 'center');
+      text(selected ? `${lr} change this CPU · ${ud} pick another` : anyReady ? `ready players: ${ud} to select this CPU` : 'a ready player can change the CPU', x + 192, y + 352, 15, selected ? '#ffd84d' : '#7f8ba1', 'center', 500);
       continue;
     }
     const c = C.CHARACTERS[s.char];
@@ -2588,16 +2631,20 @@ function drawLobby() {
     text(`+ ${c.pro}`, x + 192, y + 314, 15, '#6be3a2', 'center', 600);
     text(`− ${c.con}`, x + 192, y + 338, 15, '#ff8a8a', 'center', 600);
     if (s.ready) {
+      const label = `READY ✓ · ${btn('B', s.src)} to change`;
+      ctx.font = '800 16px system-ui, "Segoe UI", sans-serif';
+      const bw = Math.max(205, Math.ceil(ctx.measureText(label).width) + 28);
       ctx.fillStyle = PCOL[i];
-      rr(x + 90, y + 362, 205, 30, 15);
+      rr(x + 192 - bw / 2, y + 362, bw, 30, 15);
       ctx.fill();
-      text('READY ✓ · B to change', x + 192, y + 377, 16, '#141821', 'center', 800);
-    } else text(`${s.src === 'kbd' ? 'Keyboard' : `Controller ${s.pad + 1}`} · ◀ ▶ pick · A ready · B leave`, x + 192, y + 377, 17, '#9aa7bd', 'center', 500);
+      text(label, x + 192, y + 377, 16, '#141821', 'center', 800);
+    } else text(s.src === 'kbd' ? 'Keyboard · ← → pick · Space ready · Esc leave' : `Controller ${s.pad + 1} · ◀ ▶ pick · A ready · B leave`, x + 192, y + 377, 17, '#9aa7bd', 'center', 500);
   }
   const canStart = allReady;
-  text(joined.length && !allReady ? 'Waiting for everyone to press A' : 'Press the Menu button to start', W / 2, 692, 38, canStart ? '#ffffff' : '#7f8ba1', 'center', 800);
-  if (joined.some((q) => q.ready) && emptySeats().length) text('Ready players: ▲ ▼ picks a CPU seat, ◀ ▶ changes its character', W / 2, 724, 18, '#c8d2e3', 'center', 500);
-  text(`X: ${opts.rounds} rounds (${opts.rounds === 12 ? 'full game' : 'short game'})   ·   LB: starvation protection ${opts.protect ? 'ON' : 'OFF'}   ·   RB: build bots from your own chips ${opts.ownBots ? 'ON' : 'OFF'}`, W / 2, 756, 22, '#ffd84d', 'center', 600);
+  const waiting = whoOf(joined.filter((q) => !q.ready));
+  text(joined.length && !allReady ? `Waiting for everyone to press ${btn('A', waiting)}` : device === 'kbd' ? 'Press Enter to start' : 'Press the Menu button to start', W / 2, 692, 38, canStart ? '#ffffff' : '#7f8ba1', 'center', 800);
+  if (joined.some((q) => q.ready) && emptySeats().length) text(`Ready players: ${ud} picks a CPU seat, ${lr} changes its character`, W / 2, 724, 18, '#c8d2e3', 'center', 500);
+  text(`X: ${opts.rounds} rounds (${opts.rounds === 12 ? 'full game' : 'short game'})   ·   ${btn('LB')}: starvation protection ${opts.protect ? 'ON' : 'OFF'}   ·   ${btn('RB')}: build bots from your own chips ${opts.ownBots ? 'ON' : 'OFF'}`, W / 2, 756, 22, '#ffd84d', 'center', 600);
   text(
     `${opts.protect ? 'You cannot sell the tendies and fuel you need' : 'Sell whatever you like, go hungry if you must'} · ${opts.ownBots ? 'when the Bot Lot is sold out, 2 of your chips and $50 build you a bot' : 'only the Exchange builds bots, from chips it has bought'}`,
     W / 2,
@@ -2611,7 +2658,13 @@ function drawLobby() {
     'Each round: grab land → take turns buying and placing bots → production → trading floor',
     'Every turn you eat tendies (3, later 5) and each non-fuel bot burns 1 fuel · run short and your turn gets shorter',
     'The Dip feeds you · the Solar Flats power you · Silicon Ridge makes chips · diamonds are hidden anywhere, assay to find them',
-    `Y or M toggles music${music.muted ? ' (muted)' : ''}${music.custom ? '' : ' (built-in loop)'} · Keyboard: Space = A, B = B, X = X, P = LB, O = RB, Enter = Menu, arrows move · On Xbox, if the controllers do nothing, switch the browser to controller mode`,
+    `${btn('Y')} toggles music${music.muted ? ' (muted)' : ''}${music.custom ? '' : ' (built-in loop)'} · ${
+      ON_XBOX
+        ? "If the controllers do nothing, hold the Menu button and pick 'Use game controls'"
+        : device === 'kbd'
+          ? 'Arrows or WASD move · Got an Xbox controller? Plug it in and press A to join'
+          : 'The keyboard works too: Space joins, arrows move, Enter starts'
+    }`,
   ];
   lines.forEach((l, k) => text(l, W / 2, 818 + k * 36, k === 3 ? 20 : 23, k === 3 ? '#7f8ba1' : '#c8d2e3', 'center', 500));
 }
