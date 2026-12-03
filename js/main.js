@@ -2638,7 +2638,13 @@ function drawLobby() {
       rr(x + 192 - bw / 2, y + 362, bw, 30, 15);
       ctx.fill();
       text(label, x + 192, y + 377, 16, '#141821', 'center', 800);
-    } else text(s.src === 'kbd' ? 'Keyboard · ← → pick · Space ready · Esc leave' : `Controller ${s.pad + 1} · ◀ ▶ pick · A ready · B leave`, x + 192, y + 377, 17, '#9aa7bd', 'center', 500);
+    } else {
+      // Shrink the line to fit the card if this font draws it wide.
+      const how = s.src === 'kbd' ? 'Keyboard · ← → pick · Space ready · Esc leave' : `Controller ${s.pad + 1} · ◀ ▶ pick · A ready · B leave`;
+      ctx.font = '500 17px system-ui, "Segoe UI", sans-serif';
+      const size = Math.max(13, Math.min(17, Math.floor((17 * 340) / ctx.measureText(how).width)));
+      text(how, x + 192, y + 377, size, '#9aa7bd', 'center', 500);
+    }
   }
   const canStart = allReady;
   const waiting = whoOf(joined.filter((q) => !q.ready));
